@@ -1,0 +1,7 @@
+event_fraction_of_base_load,load_frequency_exponent_bp,true_h_eq_s,load_step_pu,power_flow_converged,tds_converged,online_synchronous_machines,bus_count,load_count,zip_component_count
+0.01,0,906.92469,0.58564,True,True,10,39,19,57
+0.02,0,906.92469,1.17128,True,True,10,39,19,57
+0.05,0,906.92469,2.9282,True,True,10,39,19,57
+0.01,1,906.92469,0.58564,True,True,10,39,19,57
+0.02,1,906.92469,1.17128,True,True,10,39,19,57
+0.05,1,906.92469,2.9282,True,True,10,39,19,57
