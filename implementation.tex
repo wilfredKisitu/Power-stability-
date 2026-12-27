@@ -1,0 +1,730 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=0.85in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.08}
+
+\title{Inertia Estimation and ZIP Load Identification:\\
+Synthetic IEEE-14 and IEEE-39 Methodology, Ablations, and Results}
+\author{Project implementation report}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This report documents two distinct synthetic power-system studies. The
+legacy IEEE-14 experiment combines an AC power flow with a coherent
+single-frequency surrogate to test capacity-weighted inertia estimation and
+ZIP-load identification. A newer ANDES IEEE-39 experiment uses a packaged
+multi-machine dynamic case, linked voltage/frequency-dependent loads, and
+known load steps to compare a direct RoCoF estimator with a multi-machine
+swing-equation regression. The IEEE-39 simulations converged, but the
+direct RoCoF estimate is strongly dependent on the measurement channel,
+sampling rate, and fitting window. The lower-error regression uses internal
+simulator rotor-speed and torque signals and is therefore an
+equation-consistency test, not a PMU-only field method. Synthetic
+low-noise regression errors meet a study-defined 5\% comparison gate;
+higher noise does not. No real disturbance recordings are available,
+ambient-data estimation is not yet implemented on IEEE-39, and no
+converged GFM/GFL comparison is claimed. All results are consequently
+reported as synthetic recovery tests and ablations, not operational
+validation.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Research question and scope}
+
+The supplied research proposal asks whether ambient measurements can
+identify inertia and stability behavior in a spatially distributed network,
+separate synchronous and inverter response, and account for voltage-dependent
+loads. It points toward an IEEE-39 study. The source code contains two
+different levels of modeling, so their results must not be mixed:
+
+\begin{enumerate}
+  \item \textbf{IEEE-14 surrogate.} \texttt{main.py} solves an IEEE-14
+  AC power flow with pandapower and then generates a reduced-order,
+  coherent-frequency response and synthetic resource/load measurements.
+  The dynamic response is not a network-wide multi-machine simulation.
+  Its machine ratings, inertia constants, GFM share, virtual inertia, and
+  damping are study assumptions.
+  \item \textbf{IEEE-39 event simulation.}
+  \path{ieee39_dynamic_study.py} uses the installed ANDES 2.0.0
+  \path{ieee39/ieee39_full.xlsx} case, models linked ZIP loads with
+  \texttt{FLoad}, and applies a known system-wide load increase. It is an
+  event-based experiment, not an ambient-only experiment.
+\end{enumerate}
+
+The principal questions addressed here are:
+\begin{itemize}
+  \item Does the IEEE-14 synthetic estimator recover parameters used to
+  generate its measurements, and how do correlated noise and weak voltage
+  excitation affect recovery?
+  \item How sensitive is a known-event IEEE-39 RoCoF estimate to sampling,
+  measurement location, load-frequency response, and window length?
+  \item Does regression against the ANDES machine swing equation recover
+  the model's inertia when rotor speed and torque signals are available?
+\end{itemize}
+
+The present work does not establish a field-validated inertia-monitoring
+method, prove stability margins, or compare validated GFM and GFL
+controllers. There are no real PMU or disturbance recordings in the
+workspace. The lower-error IEEE-39 regression uses internal ANDES states
+and algebraic outputs, rather than estimating all its inputs from bus PMUs.
+
+\section{Benchmark basis and acceptance criteria}
+
+\subsection{External benchmark scope}
+
+The IEEE-39 case distributed with ANDES provides a dynamic network model
+and packaged synchronous-machine, governor, and exciter representations
+\cite{andes39}. The public IEEE/MATPOWER case supplies network test data;
+it does not independently validate the dynamic parameters in the ANDES
+workbook \cite{matpower39}. ANDES documents its \texttt{GENROU}
+synchronous-generator model and voltage/frequency-dependent
+\texttt{FLoad} representation \cite{andesgen,andesload}.
+
+IEEE Std 1110-2019 addresses synchronous-generator modeling practices and
+parameter verification; it does not certify the particular packaged case
+used here or supply a universal estimator-error threshold
+\cite{ieee1110}. The ENTSO-E inertia/RoCoF report discusses inertia
+assessment and the influence of controls and load response, but likewise
+does not define a universal accuracy tolerance for this synthetic
+experiment \cite{entsoe}. IEEE C37.118.1 defines synchrophasor, frequency,
+and RoCoF measurement accuracy tests; its cited steady-state frequency
+error limit is \(0.005\) Hz \cite{c37118}. A Gaussian perturbation added
+directly to a simulator signal is not a C37.118.1 compliance test. At
+60 Hz, \(10^{-4}\) pu corresponds to \(0.006\) Hz and \(10^{-5}\) pu
+corresponds to \(0.0006\) Hz; these are scale comparisons only.
+
+NERC MOD-033-3 model-validation practice calls for comparison of dynamic
+model behavior against actual system behavior, including recorded event
+data within its applicable planning process \cite{mod033}. Such
+measurements are not available here. The numerical criterion used for one
+synthetic comparison below is therefore explicitly a study criterion, not
+a standards requirement.
+
+\subsection{Study-defined gate and metrics}
+
+For the IEEE-39 telemetry regression, a \(5\%\) relative RMSE gate is used
+to summarize performance across the six event-size/load-frequency-exponent
+cases at a selected low-noise level. It is an engineering comparison
+criterion chosen for this study, not a threshold specified by IEEE, NERC,
+or ENTSO-E. Performance at the higher tested noise level is reported even
+when it fails this gate.
+
+For estimates \(\widehat{H}_r\) and simulated reference \(H_r\) over
+\(N\) replicates, the reported percent error is
+\[
+ e_r = 100\,\frac{\widehat{H}_r-H_r}{H_r},
+\]
+with
+\[
+ \mathrm{Bias}=\frac{1}{N}\sum_{r=1}^N e_r,\qquad
+ \mathrm{RMSE}=\sqrt{\frac{1}{N}\sum_{r=1}^N e_r^2},\qquad
+ \mathrm{MAE}=\frac{1}{N}\sum_{r=1}^N |e_r|.
+\]
+The noiseless parameter-recovery assertions are self-consistency checks
+because generated measurements use the same equations that the estimators
+fit.
+
+\section{Legacy IEEE-14 surrogate methodology}
+
+\subsection{Operating point and resource assumptions}
+
+The network is created with \texttt{pandapower.networks.case14()} and
+solved by Newton--Raphson AC power flow. PV penetration is defined as
+PV active power divided by total active load and is evaluated at
+0\%, 20\%, 40\%, 60\%, and 80\%. PV active power is distributed over
+buses 4, 8, and 10 using weights \(0.40,0.35,0.25\); apparent power uses
+power factor 0.98. The external-grid slack remains in the power-flow
+model but is excluded from the finite synchronous-fleet inertia estimate.
+
+These are illustrative scenario assumptions, not IEEE-14 dynamic
+benchmark parameters:
+\begin{itemize}
+  \item synchronous ratings cycle through 100, 80, 50, and 50 MVA;
+  \item synchronous inertia constants are 4, 3.5, 3, and 3 s, with
+  damping 1 for each modeled resource;
+  \item the effective synchronous fleet capacity is scaled by
+  \(1-p_{\mathrm{PV}}\), where \(p_{\mathrm{PV}}\) is the selected
+  penetration;
+  \item half of each PV apparent capacity is labeled GFM and half GFL;
+  the GFM virtual-inertia and damping assumptions are 2.5 s and 1,
+  respectively.
+\end{itemize}
+The GFM/GFL labels in this surrogate do not constitute dynamic inverter
+models.
+
+The capacity-weighted equivalent inertia is
+\[
+ H_{\mathrm{eq}} =
+ \frac{\sum_{i\in\mathrm{SG}} H_i S_i}{S_{\mathrm{base}}}
+ +\frac{\sum_{j\in\mathrm{GFM}} H_j^{\mathrm{VI}}S_j}
+ {S_{\mathrm{base}}},
+\]
+where \(S_{\mathrm{base}}=100\) MVA. The GFL-labeled resources do not
+contribute virtual inertia in this assumed model.
+
+\subsection{Coherent-frequency response and synthetic measurements}
+
+Let \(x(t)=\Delta f(t)/f_0\) be frequency deviation in per unit. The
+surrogate integrates
+\[
+ 2H_{\mathrm{eq}}\dot{x}(t)
+  =\Delta P(t)-D_{\mathrm{system}}x(t)
+\]
+with forward Euler, \(dt=0.02\) s, duration 120 s, base frequency 50 Hz,
+system damping 1, and zero-mean Gaussian disturbance standard deviation
+0.002 pu. The response is coherent by construction; it has no local bus
+frequencies or inter-area modes.
+
+For each modeled SG/GFM resource \(i\), generated active-power response
+is
+\[
+ P_i(t)=-2H_i\dot{x}(t)-D_i x(t)+\epsilon_i(t),
+\]
+where \(\epsilon_i\) is independent measurement noise. The estimator
+forms the regression
+\[
+ P_i(t)=
+ \begin{bmatrix}-2\dot{x}(t)&-x(t)\end{bmatrix}
+ \begin{bmatrix}H_i\\D_i\end{bmatrix}+\epsilon_i(t)
+\]
+and solves bounded least squares with
+\(0\leq H_i\leq15\) s and \(0\leq D_i\leq10\). Estimated resource inertia
+is aggregated using the resource capacities on the 100-MVA system base.
+
+\subsection{ZIP generation and constrained estimation}
+
+The ZIP mixture is held at
+\((a_Z,a_I,a_P)=(0.25,0.25,0.50)\). For per-unit voltage \(V\),
+\[
+ \frac{P}{P_0}=a_Z V^2+a_I V+a_P,\qquad
+ a_Z+a_I+a_P=1,\quad a_Z,a_I,a_P\geq0.
+\]
+Subtracting the nominal-voltage relation yields
+\[
+ y\equiv\frac{P}{P_0}-1
+ =a_Z(V^2-1)+a_I(V-1).
+\]
+The least-squares fit estimates \((a_Z,a_I)\) over the feasible triangle
+\(a_Z\geq0,\ a_I\geq0,\ a_Z+a_I\leq1\), and sets
+\(a_P=1-a_Z-a_I\). The implementation checks the unconstrained
+least-squares point and the three edges of this two-dimensional feasible
+set, selecting the candidate with the smallest squared residual. It does
+not normalize an infeasible unconstrained result after fitting.
+
+Synthetic voltage perturbations are independent per positive active load,
+Gaussian with the configured excitation standard deviation, and smoothed
+with a nine-sample moving-average kernel. Load-power noise is scaled by
+the load's \(P_0\); voltage sensor noise is added independently to the
+measured voltage. The true voltage sensitivity is
+\[
+  \left.\frac{d(P/P_0)}{dV}\right|_{V=1}=2a_Z+a_I=0.75.
+\]
+
+\subsection{Random streams and IEEE-14 ablations}
+
+The baseline scenario runner derives separate seeds for ambient frequency,
+resource measurement noise, and ZIP measurements (scenario seed offsets
+0, 1, and 2). The original implementation reused a seed for disturbance
+and resource noise, creating correlated standardized samples. The ablation
+runner explicitly compares that \emph{reused} policy against independent
+streams (device seed offset \(+10{,}000\)).
+
+The inertia ablation varies duration \(\{30,120\}\) s, device noise
+\(\{0,10^{-4},2\cdot10^{-4},5\cdot10^{-4}\}\) pu, and seed policy
+\{independent, reused\}; each cell has 20 replicates at 40\% PV. The ZIP
+ablation varies voltage excitation
+\(\{0,0.003,0.01,0.03\}\) pu, load-power noise
+\(\{0,2\cdot10^{-4},10^{-3}\}\) pu, and voltage sensor noise
+\(\{0,2\cdot10^{-4}\}\) pu; each condition uses 12 replicates and all
+positive active loads. The ZIP fit reports coefficient MAE, sensitivity
+MAE, median design-matrix condition number, and normalized fit RMSE.
+
+\section{IEEE-39 ANDES dynamic methodology}
+
+\subsection{Case and operating point}
+
+The dynamic case is the ANDES 2.0.0 packaged
+\path{ieee39/ieee39_full.xlsx} workbook \cite{andes39}. It has
+39 buses, 10 online \texttt{GENROU} machines, 19 original active-power
+loads, and packaged exciters/governors. The system frequency is 60 Hz
+and the system base is 100 MVA. The ANDES synchronous-generator model
+documents \(M\) as machine startup time \(2H\); the installed
+\texttt{GENROU} rotor-speed equation has the form
+\[
+ M_i\dot{\omega}_i=T_{m,i}-T_{e,i}-D_i(\omega_i-1).
+\]
+The reference used by the experiment is
+\[
+ H_{\mathrm{ref}}=\frac{1}{2}\sum_i M_i u_i
+ =906.92469\ {\rm s},
+\]
+where \(u_i\) is the online status. This value is on the ANDES system
+base. The bus-39 generator has a very large \(M\) and contributes a
+dominant share of this reference. The result is a property of the
+packaged case and must not be generalized to a real system or regarded
+as an independently verified IEEE-39 inertia.
+
+\subsection{Dynamic ZIP representation and load steps}
+
+Each original PQ load is replaced by three linked \texttt{FLoad}
+components. Their shares are 0.25, 0.25, and 0.50; their active and
+reactive voltage exponents are respectively 2, 1, and 0. Thus the
+shares sum to 1, and the static PQ is replaced rather than duplicated.
+The active-power frequency exponent \(b_p\) is 0 or 1; reactive
+frequency exponent \(b_q\) is 0. The ANDES \texttt{FLoad} model
+computes active and reactive power from its voltage and frequency
+exponents and replaces its linked static load \cite{andesload}.
+
+A multiplicative increase is applied to every \texttt{FLoad} active
+power reference at \(t=1\) s. Event magnitudes are 1\%, 2\%, and 5\%
+of the 58.564-pu base active load, giving nominal increments
+0.58564, 1.17128, and 2.92820 pu. Six cases are simulated from the
+cross product of the three event magnitudes and \(b_p\in\{0,1\}\).
+All six power flows and time-domain simulations converged. The program
+still emits ACEc bias-correction and GENROU leakage-reactance
+diagnostics; convergence alone does not validate the input parameters.
+
+This known-step experiment is not stochastic ambient excitation and does
+not test ambient-only inertia identification.
+
+\subsection{Event-based frequency/RoCoF estimator}
+
+Given a known nominal load increment, the initial-event estimator is
+\[
+ \widehat H_{\mathrm{RoCoF}}=
+ -\frac{\Delta P_{\mathrm{load}}}
+ {2\,\widehat{\dot f}_{\mathrm{pu}}},
+\]
+where \(\widehat{\dot f}_{\mathrm{pu}}\) is the slope of a linear fit to
+per-unit frequency in a selected window after the event. The measured
+channels are (i) an unweighted mean of seven bus frequencies at buses
+\(\{1,8,14,20,25,32,39\}\), (ii) an unweighted mean of all 39 bus
+frequencies, and (iii) an inertia-weighted center-of-inertia (COI)
+rotor-speed signal. COI is an oracle reference derived from internal
+rotor states, not a PMU measurement.
+
+Sampling rates are 10 and 30 Hz; slope windows are 0.1, 0.25, and 0.5 s.
+Frequency-noise standard deviations are 0, \(10^{-5}\), and \(10^{-4}\)
+pu. Independent additive noise is applied to each bus channel before
+spatial averaging. The factorial design also varies the event size and
+load-frequency exponent. There are 20 fixed-seed replicates per
+aggregated ablation cell.
+
+\subsection{Swing-equation telemetry regression}
+
+The second estimator fits \(M_i,D_i\) for each synchronous machine:
+\[
+ T_{m,i}-T_{e,i}
+ = M_i\dot{\omega}_i+D_i(\omega_i-1),\qquad M_i,D_i\geq0.
+\]
+The regression uses bounded least squares. Rotor speed is resampled at
+10 or 30 Hz; its smoothed values and first derivative are calculated with
+a second-order Savitzky--Golay filter. Tested filter spans are 0.3, 0.5,
+and 0.75 s. Data in the first 0.05 s after the event are excluded from
+the fit. The system estimate is \(\widehat H=\tfrac12\sum_i\widehat M_i\).
+
+The same noise standard deviation (0, \(10^{-5}\), or \(10^{-4}\) pu)
+is independently applied to the internal rotor-speed, mechanical-torque,
+and electrical-torque arrays. These outputs are available because this is
+a simulator; they are not established as field-measurable channels in
+this study. A pilot that substituted generator-terminal bus-frequency
+signals for internal rotor speed did not reproduce the regression
+accurately. Accordingly, the method is described as a telemetry-dependent
+synthetic benchmark and not a PMU-only operational estimator.
+
+\subsection{IEEE-39 factorial design and row count}
+
+The full design has three event sizes, two \(b_p\) values, two sample
+rates, three noise levels, three RoCoF windows and channels, and three
+swing filter spans. Its cell counts are
+\begin{align*}
+ N_{\mathrm{RoCoF}} &= 3\cdot2\cdot2\cdot3\cdot3\cdot3=324,\\
+ N_{\mathrm{swing}} &= 3\cdot2\cdot2\cdot3\cdot3=108,\\
+ N_{\mathrm{total}} &=432.
+\end{align*}
+Each cell reports metrics over 20 replicates.
+The runner asserts the expected 432-row output and writes both a
+six-case convergence summary and the ablation CSV.
+
+\section{Validation protocol}
+
+\subsection{Software and numerical checks}
+
+The legacy IEEE-14 checks are:
+\begin{enumerate}
+  \item all five pandapower IEEE-14 power flows converge;
+  \item the untouched case has bus-14 voltage \(1.03552995\) pu and
+  maximum absolute voltage-magnitude difference \(0.00132915\) pu
+  relative to the published MATPOWER case values; this is a
+  steady-state cross-check only;
+  \item noiseless resource inertia recovery is asserted within
+  \(10^{-9}\) s, and noiseless ZIP coefficient recovery is asserted
+  within \(10^{-8}\) for the high-excitation case;
+  \item the ZIP unit tests cover an interior simplex solution, the
+  \(a_Z+a_I=1\) boundary, and zero excitation.
+\end{enumerate}
+
+The IEEE-39 checks require a successful ANDES setup, converged power flow,
+converged time-domain simulation, nonzero synchronous inertia, all
+requested bus-frequency channels, and exactly 432 rows. Tests also verify
+recovery of \(M,D\) from a constructed swing equation, rejection of a
+rank-deficient fit, and noiseless aggregate-inertia recovery.
+
+\subsection{Interpretation relative to standards}
+
+The acceptance checks above are numerical and self-consistency checks.
+They do not certify a dynamic model. IEEE C37.118.1 measurement accuracy
+specifications do not directly apply to the study's additive white-noise
+signals. IEEE Std 1110 informs generator model construction and
+parameter verification. ENTSO-E informs inertia/RoCoF assessment.
+NERC MOD-033-3 emphasizes model validation against observed system
+behavior in its applicable context. None of these sources provides a
+universal \(5\%\) inertia-estimation threshold for the present synthetic
+benchmark.
+
+\section{Results}
+
+\subsection{IEEE-14 scenario results}
+
+All five power flows converged. Table~\ref{tab:legacy-inertia} reports
+the capacity-weighted reference and estimate. These near-exact values
+are expected because the generated response and estimator share the
+same underlying equations.
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\caption{IEEE-14 illustrative scenario inertia results.}
+\label{tab:legacy-inertia}
+\begin{tabular}{rrrrrrrr}
+\toprule
+PV & \(H_{\rm SG,true}\) & \(H_{\rm SG,est}\) &
+\(H_{\rm VI,true}\) & \(H_{\rm VI,est}\) &
+\(H_{\rm total,true}\) & \(H_{\rm total,est}\) & Error \\
+\% & s & s & s & s & s & s & \%\\
+\midrule
+0  & 9.8000 & 9.8106 & 0.0000 & 0.0000 & 9.8000 & 9.8106 & +0.1086\\
+20 & 7.8400 & 7.8305 & 0.6607 & 0.6610 & 8.5007 & 8.4914 & -0.1091\\
+40 & 5.8800 & 5.8657 & 1.3214 & 1.3194 & 7.2014 & 7.1851 & -0.2263\\
+60 & 3.9200 & 3.9237 & 1.9821 & 1.9775 & 5.9021 & 5.9012 & -0.0160\\
+80 & 1.9600 & 1.9638 & 2.6429 & 2.6505 & 4.6029 & 4.6143 & +0.2478\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The corresponding mean ZIP estimates are in
+Table~\ref{tab:legacy-zip}. The imposed truth remains
+\((0.25,0.25,0.50)\) across scenarios; variation in the estimated
+fractions is a consequence of the limited synthetic voltage excitation,
+not evidence of changed physical load composition.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{IEEE-14 scenario mean ZIP estimates and voltage sensitivity.}
+\label{tab:legacy-zip}
+\begin{tabular}{rrrrr}
+\toprule
+PV penetration & \(\widehat a_Z\) & \(\widehat a_I\) &
+\(\widehat a_P\) & \(2\widehat a_Z+\widehat a_I\)\\
+\midrule
+0\%  & 0.2288 & 0.2624 & 0.5088 & 0.7200\\
+20\% & 0.1966 & 0.3265 & 0.4769 & 0.7197\\
+40\% & 0.2169 & 0.2867 & 0.4964 & 0.7205\\
+60\% & 0.2619 & 0.1979 & 0.5402 & 0.7217\\
+80\% & 0.2926 & 0.1369 & 0.5705 & 0.7221\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{IEEE-14 inertia ablation}
+
+Table~\ref{tab:legacy-inertia-ablation} gives the nonzero-noise conditions
+at the configured \(2\cdot10^{-4}\) pu and \(5\cdot10^{-4}\) pu device
+noise levels. Each row aggregates 20 seeds. Independent streams eliminate
+the systematic covariance introduced by reused seeds in this synthetic
+setup; longer records lower noise variance here.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{IEEE-14 inertia ablation: bias and RMSE are percent of true
+aggregate inertia; resource MAE is percent.}
+\label{tab:legacy-inertia-ablation}
+\begin{tabular}{rrlrrr}
+\toprule
+Duration (s) & Noise (pu) & Seed policy & Bias (\%) & RMSE (\%) & Resource MAE (\%)\\
+\midrule
+30  & 0.0002 & independent & +0.003 & 0.309 & 0.682\\
+30  & 0.0002 & reused      & -5.998 & 6.004 & 3.159\\
+120 & 0.0002 & independent & -0.066 & 0.173 & 0.354\\
+120 & 0.0002 & reused      & -6.016 & 6.016 & 2.856\\
+30  & 0.0005 & independent & +0.009 & 0.772 & 1.705\\
+30  & 0.0005 & reused      & -14.994 & 15.010 & 7.898\\
+120 & 0.0005 & independent & -0.166 & 0.433 & 0.886\\
+120 & 0.0005 & reused      & -15.039 & 15.041 & 7.140\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Noiseless trials recovered the generated inertia to numerical precision
+for both policies. This verifies the regression wiring, not independent
+identification of a real machine fleet.
+
+\subsection{IEEE-14 ZIP identifiability ablation}
+
+Table~\ref{tab:zip-ablation} reports representative conditions from the
+24-cell design. Coefficient MAE is absolute fraction error averaged over
+the loads and replicates; sensitivity MAE is absolute error in
+\(2a_Z+a_I\); the fit RMSE is in normalized active power. The median
+condition number is for the two-column ZIP design matrix.
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\caption{Selected ZIP ablation conditions.}
+\label{tab:zip-ablation}
+\begin{tabular}{rrrrrrrr}
+\toprule
+Excitation & Power noise & Voltage noise & \(a_Z\) MAE &
+\(a_I\) MAE & \(a_P\) MAE & Sensitivity MAE & Median \(\kappa(X)\)\\
+\midrule
+0     & 0.0000 & 0.0000 & 0.2500 & 0.2500 & 0.5000 & 0.7500 & \(\infty\)\\
+0.003 & 0.0002 & 0.0002 & 0.1627 & 0.3294 & 0.1667 & 0.02846 & 2866.5\\
+0.010 & 0.0002 & 0.0002 & 0.1086 & 0.2175 & 0.1089 & 0.002562 & 873.9\\
+0.030 & 0.0002 & 0      & 0.0122 & 0.0243 & 0.0121 & 0.000167 & 291.7\\
+0.030 & 0.0002 & 0.0002 & 0.0160 & 0.0319 & 0.0160 & 0.000316 & 291.7\\
+0.030 & 0.0010 & 0.0002 & 0.0589 & 0.1178 & 0.0588 & 0.000853 & 291.7\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With zero true voltage excitation, the individual coefficients are
+unidentifiable even though fit residuals may be small. Increasing
+excitation from 0.003 to 0.03 reduces design collinearity and coefficient
+error in the generated data. This is a design/identifiability comparison,
+not a recommendation to perturb a live grid.
+
+\subsection{IEEE-39 event/RoCoF results}
+
+All six combinations of event size and load-frequency exponent converged.
+The common simulated inertia reference is 906.92469 s. Table
+\ref{tab:39-rocof} shows the noiseless 2\% load-step case with \(b_p=0\).
+The table gives relative bias of the event estimator for the three
+frequency channels.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{IEEE-39 RoCoF estimate bias for a 2\% load step, \(b_p=0\),
+and zero measurement noise.}
+\label{tab:39-rocof}
+\begin{tabular}{rrrrr}
+\toprule
+Rate & Window & Seven-bus mean & 39-bus mean & COI reference\\
+Hz & s & \% & \% & \%\\
+\midrule
+10 & 0.10 & -39.13 & -48.67 & +11.68\\
+10 & 0.25 & +2.51  & -13.17 & +18.78\\
+10 & 0.50 & +45.77 & +35.28 & +36.21\\
+30 & 0.10 & -37.99 & -46.86 & +11.75\\
+30 & 0.25 & +61.67 & +39.77 & +21.37\\
+30 & 0.50 & +72.36 & +63.16 & +36.89\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This strong channel/window dependence persists without measurement noise.
+The COI is itself a model-derived comparison signal, and it also becomes
+biased as the fit window includes governor and load response. Averaging
+39 bus frequencies does not reliably remove the spatial/local response.
+For \(b_p=1\), the frequency-sensitive load contributes a further
+confounder to the initial-step formula.
+
+\clearpage
+\subsection{IEEE-39 swing-equation ablation}
+
+Table~\ref{tab:39-swing} aggregates six event/exponent cases at the
+0.5-s Savitzky--Golay span. The ``worst cell'' column is the maximum
+RMSE across those six cases; each ablation condition contains 20
+replicates.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{IEEE-39 telemetry-regression results at a 0.5-s filter span.}
+\label{tab:39-swing}
+\begin{tabular}{rrrrr}
+\toprule
+Rate & Noise & Mean bias & Mean RMSE & Worst-cell RMSE\\
+Hz & pu & \% & \% & \%\\
+\midrule
+10 & 0       & +3.99  & 3.99  & 4.03\\
+30 & 0       & +3.14  & 3.14  & 3.16\\
+10 & \(10^{-5}\) & +2.57  & 3.38  & 3.92\\
+30 & \(10^{-5}\) & +2.23  & 2.61  & 3.11\\
+10 & \(10^{-4}\) & -38.89 & 40.30 & 70.96\\
+30 & \(10^{-4}\) & -28.47 & 30.08 & 59.54\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At 30 Hz and \(10^{-5}\) pu noise, the worst cell RMSE is 3.11\%, meeting
+the study-defined 5\% gate. At \(10^{-4}\) pu, performance fails that
+gate substantially. The result depends on direct access to
+\(\omega_i,T_{m,i},T_{e,i}\), and must not be advertised as validation
+of a bus-frequency-only PMU estimator. Filter spans 0.3 and 0.75 s were
+also tested; the full 432-cell output is in
+\path{results/ieee39_ablation_results.csv}.
+
+\section{Discussion and limitations}
+
+\begin{enumerate}
+  \item \textbf{Synthetic self-consistency versus validation.}
+  Near-exact IEEE-14 recovery and low-noise IEEE-39 swing regression
+  demonstrate software/math consistency under generated equations.
+  They are not independent measurements.
+  \item \textbf{RoCoF sensitivity.}
+  The direct IEEE-39 event estimator is not robust to measurement channel,
+  sample rate, or fitting-window choice. Choosing a favorable window after
+  inspecting one case would not establish a reliable method.
+  \item \textbf{Telemetry assumptions.}
+  The lower-error regression uses the simulator's internal rotor speed
+  and torque signals. Generator-terminal bus frequency did not provide an
+  equivalent result in the pilot. Instrumentation and noise sensitivity
+  remain central limitations.
+  \item \textbf{No IEEE-39 ambient study.}
+  The IEEE-39 experiment is a known load-step test. The ambient
+  excitation experiment remains the IEEE-14 coherent-frequency
+  surrogate.
+  \item \textbf{No field validation.}
+  No PMU/event data were supplied. NERC MOD-033-3-style comparison with
+  actual dynamic behavior cannot be performed.
+  \item \textbf{No inverter dynamic comparison.}
+  Earlier \texttt{REGCV1} integration attempts did not produce a
+  converged time-domain model; no GFM/GFL result is reported. Inventing
+  controller parameters would create unsupported evidence.
+  \item \textbf{Packaged case fidelity.}
+  ANDES prints ACEc bias and GENROU leakage-reactance diagnostics.
+  Convergence is numerical, not parameter validation. The large
+  bus-39 \(M\) strongly affects the aggregate \(H_{\mathrm{ref}}\).
+  \item \textbf{ZIP identification.}
+  ZIP fractions and exponents are prescribed synthetic values. The
+  IEEE-14 ablation shows that low excitation makes individual
+  coefficients poorly identified even when normalized power residual
+  is small. No measured load survey is available.
+\end{enumerate}
+
+The unresolved requirements are data/model requirements rather than
+problems that can be removed by tuning the present synthetic results. A
+subsequent study should add ambient perturbations and held-out operating
+points, establish a documented converged inverter model, compare against
+an independent simulator or measurement set, and obtain field event
+records before making operational claims.
+
+\section{Reproducibility}
+
+Run all commands from the project root with the tested virtual environment:
+\begin{verbatim}
+.venv/bin/python -m unittest discover -v
+.venv/bin/python run_ablations.py
+MPLBACKEND=Agg .venv/bin/python main.py
+.venv/bin/python ieee39_dynamic_study.py
+\end{verbatim}
+
+The IEEE-14 outputs are written to
+\path{results/scenario_results.csv},
+\path{results/inertia_estimates.csv},
+\path{results/load_estimates.csv}, and
+\path{results/ablation_results.csv}; figures are saved under
+\path{figures/}. The IEEE-39 program writes
+\path{results/ieee39_event_summary.csv} and
+\path{results/ieee39_ablation_results.csv}. The latter has 432
+aggregated cells, each based on 20 replicates. The tests cover the
+constrained ZIP fit and the swing-equation regression.
+
+Tested environment: Python 3.14.4; ANDES 2.0.0; NumPy 2.4.6; pandas
+2.3.3; SciPy 1.18.1; pandapower 3.5.6; Matplotlib 3.11.2. This
+project has no dependency lockfile or \path{requirements.txt}; see
+\path{README.md} for the package installation snapshot.
+
+\section{References}
+\begin{thebibliography}{99}
+
+\bibitem{andes39}
+CURENT, ANDES, packaged IEEE-39 dynamic workbook,
+\url{https://github.com/CURENT/andes/blob/master/andes/cases/ieee39/ieee39_full.xlsx}.
+
+\bibitem{andesgen}
+ANDES, ``SynGen model reference,''
+\url{https://docs.andes.app/en/latest/reference/models/SynGen.html}.
+The installed ANDES 2.0.0 source
+\texttt{andes/models/synchronous/genbase.py} defines the rotor-speed
+state equation used by the simulation.
+
+\bibitem{andesload}
+ANDES, ``DynLoad model reference,''
+\url{https://docs.andes.app/en/latest/reference/models/DynLoad.html}.
+
+\bibitem{matpower39}
+MATPOWER, ``case39 description,''
+\url{https://matpower.org/docs/ref/matpower5.0/case39.html}.
+
+\bibitem{ieee1110}
+IEEE, \emph{IEEE Guide for Synchronous Generator Modeling Practices and
+Parameter Verification with Applications in Power System Stability
+Analyses}, IEEE Std 1110-2019,
+\url{https://standards.ieee.org/content/ieee-standards/en/standard/1110-2019.html}.
+
+\bibitem{entsoe}
+ENTSO-E, \emph{Inertia and Rate of Change of Frequency (RoCoF)}, 2020,
+\url{https://www.entsoe.eu/Documents/SOC%20documents/Inertia%20and%20RoCoF_v17_clean.pdf}.
+
+\bibitem{c37118}
+IEEE, \emph{IEEE Standard for Synchrophasor Measurements for Power
+Systems}, IEEE C37.118.1-2011,
+\url{https://standards.ieee.org/ieee/C37.118.1/4902/}.
+
+\bibitem{mod033}
+North American Electric Reliability Corporation, \emph{MOD-033-3:
+Steady-State and Dynamic System Model Validation},
+\url{https://www.nerc.com/globalassets/standards/reliability-standards/mod/mod-033-3.pdf}.
+
+\bibitem{loadrepr}
+IEEE Task Force on Load Representation for Dynamic Performance, ``Load
+representation for dynamic performance analysis (of power systems),''
+\emph{IEEE Transactions on Power Systems}, vol. 8, no. 2,
+pp. 472--482, 1993, doi:
+\href{https://doi.org/10.1109/59.260837}{10.1109/59.260837}.
+
+\bibitem{scipy-lsq}
+SciPy, \href{https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.lsq_linear.html}
+{documentation for \texttt{scipy.optimize.lsq\_linear}}.
+
+\bibitem{scipy-savgol}
+SciPy, \href{https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.savgol_filter.html}
+{documentation for \texttt{scipy.signal.savgol\_filter}}.
+
+\end{thebibliography}
+\end{document}

@@ -1,5 +1,7 @@
 # IEEE-39 synthetic inertia study: methodology and results
 
+The full typeset report is available in [`implementation.tex`](implementation.tex).
+
 ## Status and main conclusion
 
 This document separates two experiments that must not be conflated:

@@ -21,6 +21,8 @@ integrated. Treat results as synthetic validation and ablation evidence,
 not operational or field validation. See
 [`implementation.md`](implementation.md) for the full methods, results,
 benchmark scope, and limitations.
+The complete typeset report is also available as
+[`implementation.tex`](implementation.tex).
 
 ## Requirements
 
@@ -83,8 +85,8 @@ silently substituting results.
 | [`ieee39_dynamic_study.py`](ieee39_dynamic_study.py) | ANDES IEEE-39 load-step simulation and estimator comparison |
 | [`test_zip_fit.py`](test_zip_fit.py) | Tests for constrained ZIP coefficient fitting |
 | [`test_ieee39_estimator.py`](test_ieee39_estimator.py) | Swing-equation regression tests |
-| [`reference/main.pdf`](reference/main.pdf) | Research proposal supplied with the project |
 | [`implementation.md`](implementation.md) | Detailed methodology, results, references, and limitations |
+| [`implementation.tex`](implementation.tex) | Full LaTeX report with methods, ablations, results, and references |
 | [`agentic_trace.md`](agentic_trace.md) | Reproducibility/activity log with commands and observed outcomes |
 
 Generated or checked-in outputs are under:
