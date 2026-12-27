@@ -248,7 +248,7 @@ The IEEE-39 script writes
 The result grid contains 432 aggregated cells (20 noise replicates per
 cell). The script checks this expected count and aborts on a missing cell.
 The environment used Python 3.14.4, ANDES 2.0.0, NumPy 2.4.6, pandas 2.3.3,
-and SciPy 1.18.0.
+SciPy 1.18.1, pandapower 3.5.6, and Matplotlib 3.11.2.
 
 ## References
 
